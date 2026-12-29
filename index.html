@@ -42,12 +42,15 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){alert('Salvataggio non riuscito: esporta un backup.')}};
 const today=()=>new Date().toLocaleDateString('sv');
 const opts=(list,sel)=>list.map(([v,t])=>`<option value="${esc(v)}" ${v===sel?'selected':''}>${esc(t)}</option>`).join('');
+const valid=c=>c.length===13?[...c].reduce((t,d,i)=>t+d*(i%2?3:1),0)%10===0:[...c].reduce((t,d,i)=>t+(d==='X'||d==='x'?10:+d)*(10-i),0)%11===0;
+let seen='';
+const read=c=>{if(!/^97[89]/.test(c)||!valid(c))return;if(c!==seen){seen=c;return}add(c)};
 const genre=t=>{const i=RX.findIndex(r=>r.test(t));return i<0?'Altro':GEN[i]};
 
 async function lookup(isbn){
   const b={id:Date.now()+'',isbn,title:'',author:'',genre:'Altro',pages:0,cover:'',status:'todo',page:0,rating:0,review:'',start:'',end:'',log:[]};
   try{
-    const v=(await(await fetch('https://www.googleapis.com/books/v1/volumes?q=isbn:'+isbn)).json()).items?.[0].volumeInfo;
+    const v=(await(await fetch('https://www.googleapis.com/books/v1/volumes?q=isbn:'+isbn)).json()).items?.map(i=>i.volumeInfo).find(x=>isbn.length===10||(x.industryIdentifiers||[]).some(n=>n.identifier===isbn));
     if(v)Object.assign(b,{title:v.title,author:(v.authors||[]).join(', '),genre:genre((v.categories||[]).join(' ')),pages:v.pageCount||0,cover:(v.imageLinks?.thumbnail||'').replace('http:','https:')});
   }catch(e){}
   if(!b.title||b.genre==='Altro')try{
@@ -58,7 +61,7 @@ async function lookup(isbn){
 }
 async function add(code){
   const isbn=code.replace(/[^0-9Xx]/g,'');
-  if(!/^(97[89]\d{10}|\d{9}[\dXx])$/.test(isbn))return say('Questo non è un codice ISBN');
+  if(!/^(97[89]\d{10}|\d{9}[\dXx])$/.test(isbn)||!valid(isbn))return say('ISBN non valido, controlla le cifre');
   if(last[isbn]>Date.now()-4000)return;
   last[isbn]=Date.now();
   if(db.books.some(b=>b.isbn===isbn))return say('Ce l’hai già in libreria');
@@ -75,7 +78,7 @@ async function scan(){
   if(scanner)return;
   try{
     scanner=new Html5Qrcode('cam',{formatsToSupport:[Html5QrcodeSupportedFormats.EAN_13]});
-    await scanner.start({facingMode:'environment'},{fps:10,qrbox:{width:260,height:130}},add);
+    await scanner.start({facingMode:'environment'},{fps:15,qrbox:(w,h)=>({width:Math.floor(w*.9),height:Math.floor(h*.5)}),videoConstraints:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}},read);
   }catch(e){scanner=null;say('Fotocamera non disponibile: controlla il permesso e apri la pagina in https.')}
 }
 
