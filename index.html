@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>I miei libri</title>
+<link href="https://fonts.googleapis.com/css2?family=Literata:wght@400;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+:root{color-scheme:light;--bg:#eef1f4;--card:#fff;--ink:#1c2541;--soft:#5b647d;--acc:#7a2e4d;--on:#fff;--line:#cfd5df}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#151a2a;--card:#1f2639;--ink:#e9ecf4;--soft:#a5adc2;--acc:#e7a0bc;--on:#2a0f1b;--line:#39425a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Literata,Georgia,serif;padding:env(safe-area-inset-top) 16px calc(90px + env(safe-area-inset-bottom))}
+main{max-width:620px;margin:auto}
+h1{font-size:1.7rem}
+button,input,select,textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px;width:100%}
+button.p{background:var(--acc);color:var(--on);border-color:var(--acc)}
+label{display:block;margin:10px 0;color:var(--soft);font-size:.9rem}
+.book{display:flex;gap:12px;text-align:left;margin:8px 0;border-left:8px solid var(--acc)}
+.book img{width:44px;height:66px;object-fit:cover}
+small{color:var(--soft);display:block}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;gap:6px;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:var(--bg);border-top:1px solid var(--line)}
+nav button[aria-current=true]{border-color:var(--acc);color:var(--acc);font-weight:700}
+.box{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:14px;margin:12px 0}
+progress{width:100%;accent-color:var(--acc)}
+#msg{min-height:1.5em;color:var(--acc);font-weight:700}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<nav id="nav"></nav>
+<script>
+const KEY='libri-v1';
+const S={todo:'Da leggere',now:'In lettura',done:'Letto'};
+const GEN=['Fantasy','Fantascienza','Giallo e thriller','Romantico','Horror','Storico','Classici','Ragazzi','Saggistica','Narrativa','Altro'];
+const RX=[/fantasy|magic/i,/science fiction|fantascienza/i,/thriller|mystery|detective|giall|crime/i,/romance|love stor|rosa/i,/horror/i,/histor|storic/i,/classic/i,/juvenile|young adult|children|ragazzi/i,/biograph|nonfiction|essay|science|philosoph|saggi|psycholog|business/i,/fiction|narrativa|novel/i];
+let db={books:[],ch:null},page='lib',filter='',query='',scanner=null,last={};
+try{db=JSON.parse(localStorage.getItem(KEY))||db}catch(e){}
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){alert('Salvataggio non riuscito: esporta un backup.')}};
+const today=()=>new Date().toLocaleDateString('sv');
+const opts=(list,sel)=>list.map(([v,t])=>`<option value="${esc(v)}" ${v===sel?'selected':''}>${esc(t)}</option>`).join('');
+const genre=t=>{const i=RX.findIndex(r=>r.test(t));return i<0?'Altro':GEN[i]};
+
+async function lookup(isbn){
+  const b={id:Date.now()+'',isbn,title:'',author:'',genre:'Altro',pages:0,cover:'',status:'todo',page:0,rating:0,review:'',start:'',end:'',log:[]};
+  try{
+    const v=(await(await fetch('https://www.googleapis.com/books/v1/volumes?q=isbn:'+isbn)).json()).items?.[0].volumeInfo;
+    if(v)Object.assign(b,{title:v.title,author:(v.authors||[]).join(', '),genre:genre((v.categories||[]).join(' ')),pages:v.pageCount||0,cover:(v.imageLinks?.thumbnail||'').replace('http:','https:')});
+  }catch(e){}
+  if(!b.title||b.genre==='Altro')try{
+    const d=(await(await fetch(`https://openlibrary.org/search.json?isbn=${isbn}&fields=title,author_name,subject,number_of_pages_median,cover_i`)).json()).docs[0];
+    if(d){b.title=b.title||d.title;b.author=b.author||(d.author_name||[]).join(', ');b.pages=b.pages||d.number_of_pages_median||0;b.genre=genre((d.subject||[]).join(' '));if(!b.cover&&d.cover_i)b.cover=`https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg`}
+  }catch(e){}
+  return b;
+}
+async function add(code){
+  const isbn=code.replace(/[^0-9Xx]/g,'');
+  if(!/^(97[89]\d{10}|\d{9}[\dXx])$/.test(isbn))return say('Questo non è un codice ISBN');
+  if(last[isbn]>Date.now()-4000)return;
+  last[isbn]=Date.now();
+  if(db.books.some(b=>b.isbn===isbn))return say('Ce l’hai già in libreria');
+  say('Cerco '+isbn+'…');
+  const b=await lookup(isbn);
+  if(!b.title){b.title='Titolo da completare ('+isbn+')'}
+  db.books.unshift(b);save();say('Aggiunto: '+b.title);
+  navigator.vibrate?.(80);
+}
+const say=t=>{const m=$('#msg');if(m)m.textContent=t};
+
+async function stop(){if(scanner){const s=scanner;scanner=null;try{await s.stop()}catch(e){}}}
+async function scan(){
+  if(scanner)return;
+  try{
+    scanner=new Html5Qrcode('cam',{formatsToSupport:[Html5QrcodeSupportedFormats.EAN_13]});
+    await scanner.start({facingMode:'environment'},{fps:10,qrbox:{width:260,height:130}},add);
+  }catch(e){scanner=null;say('Fotocamera non disponibile: controlla il permesso e apri la pagina in https.')}
+}
+
+const row=(b,note)=>`<button class="book" onclick="detail('${b.id}')">${b.cover?`<img src="${esc(b.cover)}" alt="">`:''}<span>${esc(b.title)}<small>${esc(b.author)}</small><small>${esc(note||S[b.status]+', '+b.genre)}</small></span></button>`;
+
+function recs(){
+  const liked=db.books.filter(b=>b.status==='done'&&b.rating>=4);
+  return db.books.filter(b=>b.status==='todo').map(b=>{
+    let score=0,why='';
+    for(const l of liked){
+      const a=b.author&&b.author===l.author,g=b.genre!=='Altro'&&b.genre===l.genre;
+      const p=(a?3:0)+(g?1:0);
+      if(p){score+=p*(l.rating-3);if(!why||a)why=`Ti è piaciuto “${l.title}”: ${a?'stesso autore':'stesso genere'}`}
+    }
+    return{b,score,why};
+  }).filter(x=>x.score).sort((a,b)=>b.score-a.score).slice(0,5);
+}
+function newChallenge(days){
+  const todo=db.books.filter(b=>b.status==='todo');
+  if(!todo.length)return alert('Aggiungi prima qualche libro da leggere.');
+  const g=todo[Math.random()*todo.length|0].genre;
+  const n=Math.min(todo.filter(b=>b.genre===g).length,days<8?1:days<20?2:3);
+  db.ch={g,n,days,start:today()};save();render();
+}
+function challenge(){
+  const c=db.ch;
+  let h='';
+  if(c){
+    const end=new Date(c.start);end.setDate(end.getDate()+c.days);
+    const until=end.toLocaleDateString('sv');
+    const got=db.books.filter(b=>b.status==='done'&&b.genre===c.g&&b.end>=c.start&&b.end<=until).length;
+    h=`<div class="box">Leggi ${c.n} ${c.n>1?'libri':'libro'} del genere ${esc(c.g)} entro il ${end.toLocaleDateString('it')}.<progress max="${c.n}" value="${got}"></progress><small>${got>=c.n?'Challenge completata!':today()>until?'Tempo scaduto':got+' su '+c.n}</small></div>`;
+  }
+  return h+`<p>Nuova challenge, quanto tempo hai?</p>${[[7,'Una settimana'],[14,'Due settimane'],[30,'Un mese']].map(([d,t])=>`<p><button onclick="newChallenge(${d})">${t}</button></p>`).join('')}`;
+}
+
+function list(){
+  const q=query.toLowerCase();
+  const l=db.books.filter(b=>(!filter||b.status===filter)&&(b.title+b.author+b.genre).toLowerCase().includes(q));
+  $('#list').innerHTML=l.map(b=>row(b)).join('')||'<p>Nessun libro qui. Aggiungine uno da “Scansiona”.</p>';
+}
+function render(){
+  const a=$('#app');
+  $('#nav').innerHTML=[['lib','Libreria'],['scan','Scansiona'],['rec','Consigli'],['ch','Challenge']].map(([k,t])=>`<button aria-current="${k===page}" onclick="go('${k}')">${t}</button>`).join('');
+  if(page==='lib'){
+    a.innerHTML=`<h1>I miei libri (${db.books.length})</h1><input type="search" placeholder="Cerca titolo, autore, genere" value="${esc(query)}" oninput="query=this.value;list()"><p><select onchange="filter=this.value;list()">${opts([['','Tutti'],...Object.entries(S)],filter)}</select></p><div id="list"></div><p><button onclick="backup()">Esporta backup</button></p><label>Importa backup<input type="file" accept=".json" onchange="restore(this.files[0])"></label>`;
+    list();
+  }else if(page==='scan'){
+    a.innerHTML=`<h1>Scansiona</h1><p>Inquadra il codice a barre sul retro, un libro dopo l’altro.</p><div id="cam"></div><p id="msg" aria-live="polite"></p><p><button class="p" onclick="scan()">Accendi fotocamera</button></p><label>Oppure scrivi l’ISBN<input id="isbn" inputmode="numeric"></label><button onclick="add($('#isbn').value)">Aggiungi</button><p><button onclick="manual()">Libro senza codice</button></p>`;
+  }else if(page==='rec'){
+    const r=recs();
+    a.innerHTML=`<h1>Cosa leggo dopo?</h1>${r.map(x=>row(x.b,x.why)).join('')||'<p>Dai almeno 4 stelle a un libro letto: ti proporrò quelli simili che hai già.</p>'}`;
+  }else a.innerHTML=`<h1>Challenge</h1>${challenge()}`;
+}
+async function go(p){await stop();page=p;render();scrollTo(0,0)}
+
+async function detail(id){
+  await stop();
+  const b=db.books.find(x=>x.id===id);
+  const f=(k,t,type='text')=>`<label>${t}<input id="f-${k}" type="${type}" value="${esc(b[k]||'')}"></label>`;
+  $('#app').innerHTML=`<p><button onclick="render()">Indietro</button></p>${f('title','Titolo')}${f('author','Autore')}
+  <label>Genere<select id="f-genre">${opts(GEN.map(g=>[g,g]),b.genre)}</select></label>
+  <label>Stato<select id="f-status">${opts(Object.entries(S),b.status)}</select></label>
+  ${f('pages','Pagine totali','number')}${f('page','Sono arrivato a pagina','number')}
+  <progress max="${b.pages||1}" value="${b.page}"></progress>
+  <small>${b.log.map(l=>`${esc(l.d)}: pagina ${l.p}`).slice(-5).join('<br>')}</small>
+  ${f('start','Iniziato il','date')}${f('end','Finito il','date')}
+  <label>Voto<select id="f-rating">${opts([0,1,2,3,4,5].map(n=>[''+n,n?'★'.repeat(n):'Nessun voto']),''+b.rating)}</select></label>
+  <label>Recensione<textarea id="f-review" rows="5">${esc(b.review)}</textarea></label>
+  <p><button class="p" onclick="update('${id}')">Salva</button></p><button onclick="del('${id}')">Elimina libro</button>`;
+  scrollTo(0,0);
+}
+function update(id){
+  const b=db.books.find(x=>x.id===id),old=b.page;
+  for(const k of ['title','author','genre','status','pages','page','start','end','rating','review'])b[k]=$('#f-'+k).value;
+  b.pages=+b.pages;b.page=+b.page;b.rating=+b.rating;
+  if(b.page!==old)b.log.push({d:today(),p:b.page});
+  if(b.status==='now'&&!b.start)b.start=today();
+  if(b.status==='done'&&!b.end)b.end=today();
+  save();render();
+}
+function del(id){if(confirm('Eliminare questo libro?')){db.books=db.books.filter(b=>b.id!==id);save();render()}}
+function manual(){
+  const id=Date.now()+'';
+  db.books.unshift({id,isbn:'',title:'Nuovo libro',author:'',genre:'Altro',pages:0,cover:'',status:'todo',page:0,rating:0,review:'',start:'',end:'',log:[]});
+  save();detail(id);
+}
+function backup(){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(db)],{type:'application/json'}));
+  a.download='libri-backup.json';a.click();
+}
+async function restore(file){
+  try{
+    const d=JSON.parse(await file.text());
+    if(!Array.isArray(d.books))throw 0;
+    if(confirm('Sostituire la libreria attuale con il backup?')){db=d;save();render()}
+  }catch(e){alert('File di backup non valido.')}
+}
+render();
+</script>
+</body>
+</html>
